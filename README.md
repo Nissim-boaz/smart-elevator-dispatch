@@ -1,6 +1,8 @@
-# Intro2SE_Ex3 — Smart Elevator System
+# Smart Elevator Dispatch
 
-Assignment 3, Introduction to Software Engineering (OOP/OOD), Ariel University.
+A destination-dispatch elevator controller with a building simulator, a GUI and an ESP32 port.
+
+**Origin:** this project started as a university software-engineering (OOP/OOD) project and has since been extended and polished.
 
 An end-to-end **destination-dispatch** elevator system that follows the **class JSON contract**
 ([contract/CONTRACT.md](contract/CONTRACT.md)):
@@ -63,9 +65,9 @@ Use another team's building with `-b their_building.json` (any command).
 
 ```
 contract/                    the class contract: CONTRACT.md, JSON schema, example config
-config/building.json         our building in contract format (seed, floors, elevators)  (Task 6)
+config/building.json         our building in contract format (seed, floors, elevators)
 config/settings.json         project settings the contract does not cover (traffic, weights, GUI, ESP32)
-data/requests.csv            example request list in contract format                    (Task 7)
+data/requests.csv            example request list in contract format                  
 src/elevator_sim/
   contract.py                contract types, parsing and the 8 validation rules
   config.py                  SimulationConfig = contract + settings
@@ -87,9 +89,9 @@ tests/                       pytest suite (contract, unit, property-based, integ
 docs/                        design documents and results
 ```
 
-## Assignment tasks → where to find them
+## Project map
 
-| # | Task | Where |
+| # | Topic | Where |
 |---|---|---|
 | 1 | Repository | this repo |
 | 2 | Optimization problem | [docs/01_problem_definition.md](docs/01_problem_definition.md) |
@@ -103,6 +105,10 @@ docs/                        design documents and results
 | 10 | Output format | `io_formats.py`, [docs/08_parameters_and_formats.md](docs/08_parameters_and_formats.md) |
 | 11 | ESP32 implementation over WiFi | `firmware/`, [docs/06_protocol_and_esp32.md](docs/06_protocol_and_esp32.md) |
 | 12 | Conclusions | [docs/07_results.md](docs/07_results.md), [docs/benchmark_results.md](docs/benchmark_results.md) |
+
+## Authors
+
+Nissim Boaz and Bnaya Amitay (joint work).
 
 ## License
 

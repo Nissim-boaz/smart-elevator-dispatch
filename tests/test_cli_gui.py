@@ -71,7 +71,7 @@ def test_gui_smoke(cfg, tmp_path):
         app = ElevatorApp(root, cfg)
         root.update()
         app._select_src(13)
-        app._call(2)                                   # the kiosk call from the assignment
+        app._call(2)                                   # the kiosk call
         trip = app.my_trips[-1]
         assert trip.src == 13 and trip.target == 2 and trip.car_id is not None
         app.traffic.set("lunch")

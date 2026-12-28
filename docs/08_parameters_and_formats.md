@@ -92,7 +92,7 @@ In addition, every actual car stop (doors opening) gets one `STOP` row: `time_s`
 the requests boarding or leaving there, joined by `;` (`-` if nobody). The number of `STOP` rows equals
 the sum of `stops_per_car` in `metrics.json`. `STOP` rows are ignored by the metric computation.
 
-The request CSV column `dst` is the assignment's "target" floor (`target` in the code and the contract
+The request CSV column `dst` is the contract's "target" floor (`target` in the code and the contract
 text); the output file keeps the column name `dst`.
 
 ```

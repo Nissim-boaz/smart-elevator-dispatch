@@ -60,7 +60,7 @@ simulating the plan forward with the exact kinematic and door model:
 C_e = Σ_{p ∈ e} [ w_w·W_p + w_r·R_p + λ·max(0, W_p − W_max)² ]  +  μ·T_end(e)
 ```
 
-* `w_w = w_r = 1` gives exactly the assignment's objective: the sum of journey times.
+* `w_w = w_r = 1` gives exactly the project's objective: the sum of journey times.
 * The fairness term (`λ`, `W_max`) discourages letting a few passengers wait very long (starvation).
 * The look-ahead term `μ·T_end` charges the time at which the car becomes free again. That free time
   is spare capacity for **future** calls that the online algorithm cannot see yet.

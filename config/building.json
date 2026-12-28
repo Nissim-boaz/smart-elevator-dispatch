@@ -12,7 +12,7 @@
       "lobby_floor": 0,
       "occupants": 800,
       "timezone": "Asia/Jerusalem",
-      "notes": "Default building for Ex3: 20 floors, 4 destination-dispatch elevators."
+      "notes": "Default building: 20 floors, 4 destination-dispatch elevators."
     },
     "elevators": [
       {
