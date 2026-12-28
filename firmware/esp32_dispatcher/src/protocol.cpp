@@ -1,0 +1,285 @@
+#include "protocol.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
+
+namespace sed {
+
+namespace {
+
+const char* NAME = "SmartElevatorESP32";
+const char* VERSION = "2.0.0";
+
+bool startsWith(const char* s, const char* w) {
+  size_t n = strlen(w);
+  return strncmp(s, w, n) == 0 && (s[n] == ' ' || s[n] == 0 || s[n] == '\r');
+}
+
+bool num(const Json& j, int obj, const char* key, double* out, double minimum, bool exclusive) {
+  int n = j.get(obj, key);
+  if (n < 0 || j.node(n).type != JNode::NUM) return false;
+  double v = j.node(n).num;
+  if (!isfinite(v) || (exclusive ? v <= minimum : v < minimum)) return false;
+  *out = v;
+  return true;
+}
+
+bool integer(const Json& j, int obj, const char* key, int* out) {
+  int n = j.get(obj, key);
+  if (!j.isInt(n)) return false;
+  *out = (int)j.node(n).num;
+  return true;
+}
+
+}  // namespace
+
+int ProtocolHandler::carIndex(const JNode& id) const {
+  if (id.type != JNode::STR) return -1;
+  for (int i = 0; i < twin_.ncars; i++)
+    if ((int)strlen(twin_.cars[i].id) == id.len && strncmp(twin_.cars[i].id, id.str, id.len) == 0) return i;
+  return -1;
+}
+
+bool ProtocolHandler::parseFloors(int node, int* out, int* n, const char** err) {
+  const JNode& f = json_.node(node);
+  *n = 0;
+  if (f.type == JNode::OBJ) {
+    static const char* const keys[] = {"min", "max", nullptr};
+    int lo, hi;
+    if (!json_.onlyKeys(node, keys) || !integer(json_, node, "min", &lo) || !integer(json_, node, "max", &hi) ||
+        hi < lo) {
+      *err = "bad floors range";
+      return false;
+    }
+    if (hi - lo + 1 > MAX_FLOORS) { *err = "too many floors"; return false; }
+    for (int x = lo; x <= hi; x++) out[(*n)++] = x;
+    return true;
+  }
+  if (f.type == JNode::ARR && f.count > 0) {
+    if (f.count > MAX_FLOORS) { *err = "too many floors"; return false; }
+    for (int c = f.child; c >= 0; c = json_.node(c).next) {
+      if (!json_.isInt(c)) { *err = "floor must be an integer"; return false; }
+      int v = (int)json_.node(c).num, k = *n;
+      while (k > 0 && out[k - 1] > v) { out[k] = out[k - 1]; k--; }   // keep sorted
+      if (k > 0 && out[k - 1] == v) { *err = "duplicate floor"; return false; }
+      out[k] = v;
+      (*n)++;
+    }
+    return true;
+  }
+  *err = "floors must be {min,max} or a non-empty array";
+  return false;
+}
+
+bool ProtocolHandler::settings(int root, const char** err) {
+  static const char* const keys[] = {"algorithm", "wait_weight", "ride_weight", "fairness_threshold_s",
+                                     "fairness_weight", "route_end_weight", "monotone_ride", "parking",
+                                     "idle_delay_s", "demand_window_s", "lobby_prior_weight",
+                                     "mean_weight_kg", nullptr};
+  if (!json_.onlyKeys(root, keys)) { *err = "unknown settings key"; return false; }
+  Settings s = pending_;
+  int a = json_.get(root, "algorithm");
+  if (a >= 0) {
+    s.round_robin = false;
+    if (json_.strEq(a, "mci")) s.mode = MODE_MARGINAL;
+    else if (json_.strEq(a, "greedy")) s.mode = MODE_SELFISH;
+    else if (json_.strEq(a, "nearest")) s.mode = MODE_WAIT_ONLY;
+    else if (json_.strEq(a, "round_robin")) { s.mode = MODE_MARGINAL; s.round_robin = true; }
+    else { *err = "unknown algorithm"; return false; }
+  }
+  struct { const char* k; double* v; double lo; bool ex; } nums[] = {
+      {"wait_weight", &s.w_wait, 0, false},          {"ride_weight", &s.w_ride, 0, false},
+      {"fairness_threshold_s", &s.fair_threshold, 0, false}, {"fairness_weight", &s.fair_weight, 0, false},
+      {"route_end_weight", &s.w_route_end, 0, false}, {"idle_delay_s", &s.idle_delay, 0, false},
+      {"demand_window_s", &s.window, 0, true},        {"lobby_prior_weight", &s.lobby_prior, 0, false},
+      {"mean_weight_kg", &s.mean_weight, 0, true}};
+  for (auto& e : nums)
+    if (json_.get(root, e.k) >= 0 && !num(json_, root, e.k, e.v, e.lo, e.ex)) { *err = e.k; return false; }
+  struct { const char* k; bool* v; } bools[] = {{"monotone_ride", &s.monotone}, {"parking", &s.parking}};
+  for (auto& e : bools) {
+    int n = json_.get(root, e.k);
+    if (n < 0) continue;
+    if (json_.node(n).type != JNode::BOOL) { *err = e.k; return false; }
+    *e.v = json_.node(n).boolean;
+  }
+  pending_ = s;
+  return true;
+}
+
+bool ProtocolHandler::configure(int root, const char** err) {
+  static const char* const rootKeys[] = {"seed", "building", nullptr};
+  static const char* const bKeys[] = {"name", "address", "floors", "metadata", "elevators", nullptr};
+  static const char* const eKeys[] = {"id", "floors", "initial_floor", "max_weight_kg", "max_persons",
+                                      "door_open_s", "door_close_s", "max_speed_floors_per_s",
+                                      "acceleration_floors_per_s2", "boarding_time_s", nullptr};
+  static const char* const btKeys[] = {"mean", "std", "min", nullptr};
+  int seed;
+  if (!json_.onlyKeys(root, rootKeys) || !integer(json_, root, "seed", &seed)) { *err = "config: seed"; return false; }
+  int b = json_.get(root, "building");
+  if (b < 0 || !json_.onlyKeys(b, bKeys) || json_.node(json_.get(b, "name")).type != JNode::STR) {
+    *err = "config: building";
+    return false;
+  }
+  Twin& t = twin_;
+  t.reset();
+  t.configured = false;
+  t.settings = pending_;
+  int fn = json_.get(b, "floors");
+  if (fn < 0 || !parseFloors(fn, t.floors, &t.nfloors, err)) return false;
+  t.lobby = t.floors[0];
+  for (int k = 0; k < t.nfloors; k++) if (t.floors[k] == 0) t.lobby = 0;
+  int meta = json_.get(b, "metadata");
+  if (meta >= 0 && json_.get(meta, "lobby_floor") >= 0 && !integer(json_, meta, "lobby_floor", &t.lobby)) {
+    *err = "config: lobby_floor";
+    return false;
+  }
+  int el = json_.get(b, "elevators");
+  if (el < 0 || json_.node(el).type != JNode::ARR || json_.node(el).count < 1) { *err = "config: elevators"; return false; }
+  if (json_.node(el).count > MAX_CARS) { *err = "config: too many elevators"; return false; }
+  t.ncars = 0;
+  for (int e = json_.node(el).child; e >= 0; e = json_.node(e).next) {
+    int i = t.ncars;
+    TCar& c = t.cars[i];
+    Params& p = t.params[i];
+    p = Params();
+    int idn = json_.get(e, "id");
+    if (!json_.onlyKeys(e, eKeys) || idn < 0 || json_.node(idn).type != JNode::STR || json_.node(idn).len < 1 ||
+        json_.node(idn).len >= ID_LEN) {
+      *err = "config: elevator id";
+      return false;
+    }
+    if (carIndex(json_.node(idn)) >= 0) { *err = "config: duplicate elevator id"; return false; }
+    memcpy(c.id, json_.node(idn).str, json_.node(idn).len);
+    c.id[json_.node(idn).len] = 0;
+    int ef[MAX_FLOORS], nef = 0;
+    int efn = json_.get(e, "floors");
+    if (efn < 0 || !parseFloors(efn, ef, &nef, err)) return false;
+    p.floor_min = t.floors[0];
+    for (int k = 0; k < nef; k++) {
+      bool inB = false;
+      for (int g = 0; g < t.nfloors; g++) inB |= t.floors[g] == ef[k];
+      if (!inB) { *err = "config: elevator floor outside building"; return false; }
+      p.served[ef[k] - p.floor_min] = true;
+    }
+    int init, persons;
+    double weight, bstd, bmin;
+    int bt = json_.get(e, "boarding_time_s");
+    if (!integer(json_, e, "initial_floor", &init) || !p.serves(init) ||
+        !integer(json_, e, "max_persons", &persons) || persons < 1 ||
+        !num(json_, e, "max_weight_kg", &weight, 0, true) || !num(json_, e, "door_open_s", &c.t_open, 0, false) ||
+        !num(json_, e, "door_close_s", &c.t_close, 0, false) ||
+        !num(json_, e, "max_speed_floors_per_s", &c.vmax, 0, true) ||
+        !num(json_, e, "acceleration_floors_per_s2", &c.accel, 0, true) || bt < 0 ||
+        !json_.onlyKeys(bt, btKeys) || !num(json_, bt, "mean", &c.board_mean, 0, true) ||
+        !num(json_, bt, "std", &bstd, 0, false) || !num(json_, bt, "min", &bmin, 0, false) || bmin > c.board_mean) {
+      *err = "config: elevator fields";
+      return false;
+    }
+    int byWeight = (int)floor(weight / t.settings.mean_weight);
+    c.capacity = persons < byWeight ? persons : byWeight;
+    if (c.capacity < 1) c.capacity = 1;
+    c.floor = init;
+    t.ncars++;
+  }
+  t.finishConfig();
+  return true;
+}
+
+bool ProtocolHandler::handle(const char* line, char* out, size_t n, uint32_t (*micros_now)()) {
+  while (*line == ' ' || *line == '\t') line++;
+  if (startsWith(line, "PING")) {
+    snprintf(out, n, "PONG %s %s", NAME, VERSION);
+    return true;
+  }
+  if (startsWith(line, "STATS")) {
+    snprintf(out, n, "STATS requests=%lu states=%lu corrections=%lu errors=%lu avg_us=%lu max_us=%lu",
+             (unsigned long)requests_, (unsigned long)states_, (unsigned long)twin_.corrections,
+             (unsigned long)errors_, (unsigned long)(requests_ ? total_us_ / requests_ : 0),
+             (unsigned long)max_us_);
+    return true;
+  }
+  const char* err = nullptr;
+  if (startsWith(line, "SETTINGS")) {
+    int root = json_.parse(line + 8);
+    if (root < 0 || !settings(root, &err)) {
+      errors_++;
+      snprintf(out, n, "ERR %s", root < 0 ? json_.error() : err);
+      return true;
+    }
+    snprintf(out, n, "OK SETTINGS");
+    return true;
+  }
+  int root = json_.parse(line);
+  if (root < 0 || json_.node(root).type != JNode::OBJ) {
+    errors_++;
+    snprintf(out, n, "ERR %s", root < 0 ? json_.error() : "expected a JSON object");
+    return true;
+  }
+  if (json_.get(root, "building") >= 0) {   // SimulationConfig
+    if (!configure(root, &err)) {
+      errors_++;
+      twin_.configured = false;
+      snprintf(out, n, "ERR %s", err);
+      return true;
+    }
+    snprintf(out, n, "OK CONFIG");
+    return true;
+  }
+  if (!twin_.configured) {
+    errors_++;
+    snprintf(out, n, "ERR not configured");
+    return json_.get(root, "queue") < 0;
+  }
+  if (json_.get(root, "dst") >= 0) {         // Request
+    static const char* const keys[] = {"request_id", "time_s", "src", "dst", nullptr};
+    int rid = json_.get(root, "request_id");
+    double t;
+    int src, dst;
+    if (!json_.onlyKeys(root, keys) || rid < 0 || json_.node(rid).type != JNode::STR || json_.node(rid).len < 1 ||
+        !num(json_, root, "time_s", &t, 0, false) || !integer(json_, root, "src", &src) ||
+        !integer(json_, root, "dst", &dst) || src == dst) {
+      errors_++;
+      snprintf(out, n, "ERR bad Request");
+      return true;
+    }
+    uint32_t t0 = micros_now();
+    int car = twin_.onRequest(nullptr, t, src, dst);
+    uint32_t us = micros_now() - t0;
+    if (car < 0) {
+      errors_++;
+      snprintf(out, n, "ERR no elevator serves %d->%d", src, dst);
+      return true;
+    }
+    requests_++;
+    total_us_ += us;
+    if (us > max_us_) max_us_ = us;
+    snprintf(out, n, "{\"request_id\":\"%.*s\",\"elevator_id\":\"%s\"}", json_.node(rid).len, json_.node(rid).str,
+             twin_.cars[car].id);
+    return true;
+  }
+  if (json_.get(root, "queue") >= 0) {       // ElevatorState (no reply)
+    static const char* const keys[] = {"elevator_id", "time_s", "floor", "queue", "persons", "load_kg", nullptr};
+    int idn = json_.get(root, "elevator_id"), qn = json_.get(root, "queue");
+    int car = idn >= 0 ? carIndex(json_.node(idn)) : -1;
+    double t;
+    int floor_;
+    int q[MAX_PLAN], nq = 0;
+    bool ok = json_.onlyKeys(root, keys) && car >= 0 && num(json_, root, "time_s", &t, 0, false) &&
+              integer(json_, root, "floor", &floor_) && json_.node(qn).type == JNode::ARR &&
+              json_.node(qn).count <= MAX_PLAN;
+    for (int c = ok ? json_.node(qn).child : -1; c >= 0; c = json_.node(c).next) {
+      if (!json_.isInt(c)) { ok = false; break; }
+      q[nq++] = (int)json_.node(c).num;
+    }
+    if (!ok) { errors_++; return false; }
+    states_++;
+    twin_.onState(car, t, floor_, q, nq);
+    return false;
+  }
+  errors_++;
+  snprintf(out, n, "ERR unrecognised message");
+  return true;
+}
+
+}  // namespace sed

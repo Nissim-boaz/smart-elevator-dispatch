@@ -1,0 +1,112 @@
+# 8. Simulation parameters (Task 6) and file formats (Tasks 7, 10)
+
+The parameters live in two JSON files:
+
+* [`config/building.json`](../config/building.json): the **class contract** `SimulationConfig`, shared by
+  all teams. The authoritative description is [`contract/CONTRACT.md`](../contract/CONTRACT.md), with
+  the JSON schema in `contract/elevator-contract.schema.json`.
+* [`config/settings.json`](../config/settings.json): everything specific to this project that the
+  contract does not cover.
+
+Both are validated on load: an unknown key or an impossible value stops the program with a clear message.
+
+## 8.1 `config/building.json` (contract)
+
+Units: seconds, **floors** (distance), floors/s, floors/s², kg.
+
+| Key | Our value | Meaning |
+|---|---|---|
+| `seed` | `42` | seed for all randomness (boarding times, weights) |
+| `building.name` / `address` | `Ariel Tower` / … | display |
+| `building.floors` | `{"min": 0, "max": 19}` | a range or an explicit array; negative floors allowed |
+| `building.metadata.lobby_floor` | `0` | main entrance (default: 0 if it exists, else the lowest floor) |
+| `elevators[].id` | `E1`…`E4` | unique |
+| `elevators[].floors` | all | the floors this car serves (subset of the building) |
+| `elevators[].initial_floor` | `0` | where the car starts |
+| `elevators[].max_weight_kg` / `max_persons` | `1000` / `13` | limits; the planner uses `min(max_persons, max_weight_kg // mean_weight_kg)` |
+| `elevators[].door_open_s` / `door_close_s` | `2.0` / `2.5` | door times |
+| `elevators[].max_speed_floors_per_s` | `0.7` | ≈ 2.5 m/s with 3.5 m floors |
+| `elevators[].acceleration_floors_per_s2` | `0.3` | ≈ 1 m/s² |
+| `elevators[].boarding_time_s` | `{mean 1.0, std 0.3, min 0.4}` | time for one person to board (also used for alighting) |
+
+## 8.2 `config/settings.json` (project)
+
+### `traffic` (request generator)
+| Key | Default | Meaning |
+|---|---|---|
+| `duration_s` | `3600` | length of the generated traffic |
+| `preset` | `null` | `up_peak`, `down_peak`, `lunch`, `interfloor`, `light`, `heavy`, `full_day`; overrides `phases` |
+| `floor_weights` | `null` | relative attractiveness of each floor, `{"floor": weight}` (`null` = uniform) |
+| `phases[]` | 4 phases | `{name, start_s, end_s, rate_per_min, mix:{up, down, inter}}`: a Poisson rate per phase and a mix of call types |
+
+### `passengers`
+| Key | Default | Meaning |
+|---|---|---|
+| `mean_weight_kg`, `weight_stddev_kg` | `75`, `12` | person weight (load sensor, weight limit, capacity) |
+
+### `dispatcher`
+| Key | Default | Meaning |
+|---|---|---|
+| `algorithm` | `"mci"` | `mci` (ours), `greedy`, `nearest`, `round_robin` |
+| `objective.wait_weight` / `ride_weight` | `1.0` / `1.0` | weights of waiting and riding time (1/1 = journey time) |
+| `objective.fairness_threshold_s` / `fairness_weight` | `60` / `0.05` | quadratic penalty for waits above the threshold |
+| `objective.route_end_weight` | `0.5` | look-ahead: cost per second until the car is free again |
+| `constraints.monotone_ride` | `false` | forbid riding in the wrong direction |
+| `parking.enabled` | `true` | send idle cars to the floors where demand is expected |
+| `parking.idle_delay_s` | `3.0` | idle time before parking |
+| `parking.demand_window_s` | `600` | sliding window of the traffic analyzer |
+| `parking.lobby_prior_weight` | `1.0` | prior demand at the lobby (as if 1 recent call) |
+
+### `sensors`, `simulation`, `remote`, `output`
+| Key | Default | Meaning |
+|---|---|---|
+| `sensors.position_noise_floors`, `speed_noise` | `0.002`, `0.003` | Gaussian telemetry noise |
+| `sensors.door_obstruction_probability` / `delay_s` | `0.0` / `3.0` | chance and cost of an obstructed door cycle |
+| `sensors.vibration_alarm_rms` | `0.35` | vibration alarm threshold |
+| `simulation.drain_timeout_s` | `1800` | stop at most this long after the last request |
+| `simulation.gui_tick_ms` / `gui_default_speed` | `33` / `4.0` | GUI refresh interval and initial speed-up |
+| `remote.transport` | `"none"` | `none` (Python), `tcp` (ESP32 over WiFi), `subprocess` (C++ host build) |
+| `remote.host` / `port` / `timeout_s` | `192.168.4.1` / `5005` / `3.0` | ESP32 address |
+| `remote.native_binary` | `build/host_dispatcher` | host build path |
+| `output.requests_csv` / `output_csv` / `metrics_json` | `data/…`, `output/…` | default paths |
+
+## 8.3 Request list (Task 7): `requests.csv` (contract §11)
+
+Create one with `python -m elevator_sim generate [--preset P --duration S --seed N]`.
+
+```
+request_id,time_s,src,dst
+R0001,10.20,0,6
+R0002,12.73,0,13
+```
+
+* sorted by `time_s`, then `request_id`; ids are unique (zero-padded, so text order = numeric order)
+* `src ≠ dst`, both floors exist, and at least one car serves both (rule 6)
+
+## 8.4 Simulator output (Task 10): `output.csv` (contract §12)
+
+The first four columns are the request; then the car, the event and the floor. Each request produces
+three rows: `ASSIGN` (at the call, at `src`), `PICKUP` (boarding, at `src`) and `DROPOFF` (arrival, at `dst`).
+In addition, every actual car stop (doors opening) gets one `STOP` row: `time_s` = the moment the doors finish opening; a `PICKUP`/`DROPOFF` at that stop happens at that time or later during the same dwell (late boarders), never after the doors close and never at another floor,
+`floor` = that floor (`src` and `dst` repeat it), `elevator_id` = the car, and `request_id` = the ids of
+the requests boarding or leaving there, joined by `;` (`-` if nobody). The number of `STOP` rows equals
+the sum of `stops_per_car` in `metrics.json`. `STOP` rows are ignored by the metric computation.
+
+The request CSV column `dst` is the assignment's "target" floor (`target` in the code and the contract
+text); the output file keeps the column name `dst`.
+
+```
+request_id,time_s,src,dst,elevator_id,event,floor
+R0001,10.20,0,6,E1,ASSIGN,0
+R0001,12.20,0,6,E1,PICKUP,0
+R0002,12.73,0,13,E2,ASSIGN,0
+```
+
+Rows are sorted by time (ties: ASSIGN < PICKUP < DROPOFF < STOP, then id). A person left behind because of
+the weight limit gets no PICKUP for the original id; their new call `<id>.r` gets its own three rows.
+`python -m elevator_sim score output.csv` computes the contract metrics (mean wait = PICKUP − ASSIGN,
+ride = DROPOFF − PICKUP, total = DROPOFF − ASSIGN) from the file alone.
+
+`output/metrics.json` summarises the run: mean, median, p95 and max of wait, ride and journey; total
+journey time (the objective); people left behind; prediction error; stops and distance per car; twin
+corrections; and, for ESP32 runs, the round trip and on-device compute time.
