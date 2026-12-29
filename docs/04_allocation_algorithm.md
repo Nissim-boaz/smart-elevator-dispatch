@@ -10,7 +10,7 @@ wins, and the passenger is told the car's id (E1, E2, …) immediately.
 
 Because the cost includes the **delay imposed on passengers already assigned**, MCI avoids the classic
 failure of "nearest car" and greedy methods. Those methods keep adding stops to one car and starve the
-people already riding it: in our runs greedy reached waits of 600+ s, while MCI stayed below about 100 s.
+people already riding it: in our benchmark greedy reached a worst maximum wait of 205.9 s (up_peak), while MCI stayed below 80 s in every scenario.
 
 ## Pseudocode
 
