@@ -1,5 +1,9 @@
 # Smart Elevator Dispatch
 
+[![CI](https://github.com/Nissim-boaz/smart-elevator-dispatch/actions/workflows/ci.yml/badge.svg)](https://github.com/Nissim-boaz/smart-elevator-dispatch/actions/workflows/ci.yml)
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
+[![Python >=3.10](https://img.shields.io/badge/python-%3E%3D3.10-blue.svg)](pyproject.toml)
+
 A destination-dispatch elevator controller with a building simulator, a GUI and an ESP32 port.
 
 **Origin:** this project started as a university software-engineering (OOP/OOD) project and has since been extended and polished.
@@ -23,6 +27,27 @@ flowchart LR
   A -->|WiFi TCP, JSON lines| ESP[Twin + MCI in C++ on ESP32]
   SIM --> OUT[output.csv<br/>contract + metrics]
 ```
+
+![Snapshot of the simulator building view, exported by the GUI Snapshot function](docs/images/building_view.svg)
+
+*The building view of the simulator (lunch traffic, 150 s in), exported with `gui/svg_export.py`.*
+
+## Results
+
+Average journey time (call to arrival, seconds) in this simulator, 'Ariel Tower' (20 floors, 4 cars),
+mean over 5 seeds of 3600 s of traffic per scenario. Full tables (waits, p95, stops) are in
+[docs/benchmark_results.md](docs/benchmark_results.md); regenerate them with `elevator_sim benchmark`.
+
+| Scenario | MCI + parking (ours) | Greedy | Nearest car | Round robin |
+|---|---:|---:|---:|---:|
+| full_day | 36.9 | 50.8 | 50.7 | 42.0 |
+| up_peak | 43.8 | 88.9 | 83.1 | 56.5 |
+| down_peak | 42.8 | 64.1 | 65.6 | 56.4 |
+| lunch | 35.7 | 41.5 | 41.1 | 44.3 |
+| interfloor | 31.1 | 39.0 | 39.5 | 36.1 |
+| heavy | 47.2 | 66.8 | 65.8 | 77.9 |
+
+In lunch and interfloor the variant without parking is slightly better (34.7 and 30.5 s).
 
 ## Quick start
 
